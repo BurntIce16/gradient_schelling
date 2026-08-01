@@ -8,7 +8,20 @@ This project was made using **uv (not pip)** and its dependencies can be install
 
 ## Running
 
-To run the project use the following command `uv run`
+To run the project first source the virtual environment with
+
+```bash
+source .venv/bin/activate
+```
+
+You can now execute the program with
+
+```bash
+streamlit run main.py
+```
+
+This will start a live environment which will update the ui on every save automatically
 
 ## Project structure
 
+tbd
