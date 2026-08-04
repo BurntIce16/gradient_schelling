@@ -6,6 +6,44 @@ from typing import cast
 st.title("MSG 🥡")
 st.markdown("**M**ultidimensional extended **S**chelling model for **G**radient formation")
 
+ATTRIBUTE_COLOR_PALETTE = (
+    "#ef4444",
+    "#22c55e",
+    "#3b82f6",
+    "#f59e0b",
+    "#a855f7",
+    "#06b6d4",
+)
+
+
+def default_attribute_color(index: int) -> str:
+    return ATTRIBUTE_COLOR_PALETTE[index % len(ATTRIBUTE_COLOR_PALETTE)]
+
+
+def blend_attribute_colors(
+    attributes: np.ndarray,
+    attribute_colors: list[str],
+) -> np.ndarray:
+    """Return an RGB color formed by weighting each attribute's color."""
+    if len(attributes) != len(attribute_colors):
+        raise ValueError("attribute colors must match the attribute count")
+
+    rgb_colors = np.asarray(
+        [
+            tuple(int(color[index : index + 2], 16) for index in (1, 3, 5))
+            for color in attribute_colors
+        ],
+        dtype=float,
+    )
+    strengths = np.clip(attributes, 0.0, 1.0)
+    total_strength = float(np.sum(strengths))
+    if total_strength == 0.0:
+        return np.zeros(3, dtype=np.uint8)
+
+    return np.rint(
+        np.average(rgb_colors, axis=0, weights=strengths)
+    ).astype(np.uint8)
+
 
 
 #define agent characteristics as a list where each agent randomly has x% of the traits strength modifier [0-1]
@@ -31,29 +69,73 @@ world_occupancy = st.slider(
     value=0.5,
     key="world_occupancy",
 )
+neighbor_power = st.slider(
+    "Neighbor distance sensitivity",
+    min_value=1.0,
+    max_value=8.0,
+    value=4.0,
+    help="Higher values penalize highly dissimilar neighbors more strongly.",
+    key="neighbor_power",
+)
+density_power = st.slider(
+    "Vacancy penalty",
+    min_value=0.0,
+    max_value=4.0,
+    value=1.0,
+    help=(
+        "Scales satisfaction by neighborhood occupancy. "
+        "0 disables the penalty; higher values penalize empty neighbors more."
+    ),
+    key="density_power",
+)
 
-#Similarity of an agents neighbors to be considered satisfied (empty are 0 similarity)
+# Minimum satisfaction after similarity and neighborhood density are combined.
 similarity_threshold = st.slider(
-    "Similarity Threshold",
+    "Satisfaction threshold",
     min_value=0.0,
     max_value=1.0,
-    value=0.5,
+    value=0.4,
+    help="This is the density-adjusted satisfaction score, not similarity alone.",
     key="similarity_threshold",
 )
 
 if "attributes" not in st.session_state:
-    st.session_state.attributes = []
+    # Three dimensions make the default RGB blend immediately visible.
+    st.session_state.attributes = [0.2, 0.2, 0.2]
+
+if "attribute_colors" not in st.session_state:
+    st.session_state.attribute_colors = [
+        default_attribute_color(index)
+        for index in range(len(st.session_state.attributes))
+    ]
+elif len(st.session_state.attribute_colors) < len(st.session_state.attributes):
+    st.session_state.attribute_colors.extend(
+        default_attribute_color(index)
+        for index in range(
+            len(st.session_state.attribute_colors),
+            len(st.session_state.attributes),
+        )
+    )
+elif len(st.session_state.attribute_colors) > len(st.session_state.attributes):
+    del st.session_state.attribute_colors[len(st.session_state.attributes) :]
 
 
 #TODO: associate each attribute with a color and make the agents color a blend of them based on the strength of each attribute
 
 def add_attribute():
     st.session_state.attributes.append(0.2)
+    st.session_state.attribute_colors.append(
+        default_attribute_color(len(st.session_state.attribute_colors))
+    )
 
 
 def remove_attribute(index: int):
     """Remove one attribute and keep the remaining slider values aligned."""
+    if len(st.session_state.attributes) <= 1:
+        return
+
     st.session_state.attributes.pop(index)
+    st.session_state.attribute_colors.pop(index)
 
     previous_count = len(st.session_state.attributes) + 1
     for current_index in range(index, previous_count - 1):
@@ -61,7 +143,15 @@ def remove_attribute(index: int):
         st.session_state[f"attribute_{current_index}"] = st.session_state.pop(
             next_key, 0.2
         )
+        next_color_key = f"attribute_color_{current_index + 1}"
+        st.session_state[f"attribute_color_{current_index}"] = (
+            st.session_state.pop(
+                next_color_key,
+                default_attribute_color(current_index),
+            )
+        )
     st.session_state.pop(f"attribute_{previous_count - 1}", None)
+    st.session_state.pop(f"attribute_color_{previous_count - 1}", None)
 
 
 st.markdown("""
@@ -73,14 +163,26 @@ st.markdown("""
 st.button("Add attribute", on_click=add_attribute)
 
 for index, attribute in enumerate(st.session_state.attributes):
-    slider_column, remove_column = st.columns([4, 1])
+    slider_column, color_column, remove_column = st.columns([3, 2, 1])
+    slider_key = f"attribute_{index}"
+    color_key = f"attribute_color_{index}"
+    if slider_key not in st.session_state:
+        st.session_state[slider_key] = attribute
+    if color_key not in st.session_state:
+        st.session_state[color_key] = st.session_state.attribute_colors[index]
+
     with slider_column:
         st.session_state.attributes[index] = st.slider(
-            f"Attribute {index + 1}",
-            min_value=0.0,
+            f"Attribute {index + 1} weight",
+            min_value=0.01,
             max_value=1.0,
-            value=attribute,
-            key=f"attribute_{index}",
+            help="Relative importance of this uniformly initialized attribute.",
+            key=slider_key,
+        )
+    with color_column:
+        st.session_state.attribute_colors[index] = st.color_picker(
+            f"Attribute {index + 1} color",
+            key=color_key,
         )
     with remove_column:
         st.button(
@@ -88,49 +190,230 @@ for index, attribute in enumerate(st.session_state.attributes):
             key=f"remove_attribute_{index}",
             on_click=remove_attribute,
             args=(index,),
+            disabled=len(st.session_state.attributes) == 1,
         )
 
 
-
-#agents which exist in the map
 class agent:
-    def __init__(self, threshold: float, attributes: list[float]):
+    def __init__(
+        self,
+        threshold: float,
+        attributes: list[float],
+        neighbor_power: float = 4.0,
+        density_power: float = 1.0,
+        attribute_weights: list[float] | None = None,
+    ):
+        """
+        threshold:
+            Minimum neighborhood similarity required for satisfaction.
+
+        attributes:
+            Continuous attributes normalized to [0, 1].
+
+        neighbor_power:
+            Controls sensitivity to dissimilar neighbors:
+                1.0    -> mean distance
+                2.0    -> RMS distance
+                4.0    -> strongly penalizes large differences
+                np.inf -> maximum neighbor distance
+
+        density_power:
+            Strength of the vacancy penalty. Satisfaction is multiplied by
+            (occupied_neighbors / possible_neighbors) ** density_power.
+
+        attribute_weights:
+            Optional relative importance of each attribute.
+        """
+        if not 0.0 <= threshold <= 1.0:
+            raise ValueError("threshold must be in [0, 1]")
+
+        if neighbor_power < 1.0:
+            raise ValueError("neighbor_power must be >= 1")
+
+        if density_power < 0.0:
+            raise ValueError("density_power must be >= 0")
+
+        if not attributes:
+            raise ValueError("agent must have at least one attribute")
+
+        if any(attribute < 0.0 or attribute > 1.0 for attribute in attributes):
+            raise ValueError("attributes must be normalized to [0, 1]")
+
         self.threshold = threshold
-        self.attributes = attributes
+        self.attributes = np.asarray(attributes, dtype=float)
+        self.neighbor_power = neighbor_power
+        self.density_power = density_power
         self.satisfaction: float | None = None
 
-    def calculate_satisfaction(self, neighbors: list["agent"]) -> float:
-        """Return mean attribute similarity to the occupied neighboring tiles."""
-        if not neighbors or not self.attributes:
-            self.satisfaction = 1.0
-            return self.satisfaction
+        if attribute_weights is None:
+            self.attribute_weights = np.full(
+                len(attributes),
+                1.0 / len(attributes),
+                dtype=float,
+            )
+        else:
+            weights = np.asarray(attribute_weights, dtype=float)
 
-        own_attributes = np.asarray(self.attributes)
-        similarities = [
-            1 - float(np.mean(np.abs(own_attributes - neighbor.attributes)))
-            for neighbor in neighbors
-        ]
-        self.satisfaction = float(np.mean(similarities))
+            if weights.shape != self.attributes.shape:
+                raise ValueError(
+                    "attribute_weights must match attributes"
+                )
+
+            if np.any(weights < 0.0):
+                raise ValueError("attribute weights cannot be negative")
+
+            weight_sum = float(np.sum(weights))
+            if weight_sum <= 0.0:
+                raise ValueError("attribute weights must have a positive sum")
+
+            self.attribute_weights = weights / weight_sum
+
+    def distance_to(self, neighbor: "agent") -> float:
+        """
+        Continuous analogue of normalized Hamming distance.
+
+        Returns a weighted L1 distance in [0, 1].
+        """
+        if neighbor.attributes.shape != self.attributes.shape:
+            raise ValueError(
+                "neighbor has a different number of attributes"
+            )
+
+        differences = np.abs(self.attributes - neighbor.attributes)
+
+        return float(
+            np.dot(self.attribute_weights, differences)
+        )
+
+    def neighborhood_satisfaction(
+        self,
+        neighbors: list["agent"],
+        neighborhood_size: int,
+    ) -> float:
+        """
+        Combine attribute similarity with occupied-neighbor density.
+
+        satisfaction = (1 - power_mean(neighbor_distances))
+                       * (occupied_neighbors / possible_neighbors) ** density_power
+        """
+        if neighborhood_size < len(neighbors):
+            raise ValueError("neighborhood_size cannot be smaller than neighbors")
+
+        if neighborhood_size == 0:
+            return 1.0
+
+        if not neighbors:
+            similarity = 1.0
+        else:
+            distances = np.fromiter(
+                (self.distance_to(neighbor) for neighbor in neighbors),
+                dtype=float,
+                count=len(neighbors),
+            )
+
+            if np.isinf(self.neighbor_power):
+                neighborhood_distance = float(np.max(distances))
+            else:
+                neighborhood_distance = float(
+                    np.mean(distances ** self.neighbor_power)
+                    ** (1.0 / self.neighbor_power)
+                )
+
+            similarity = float(np.clip(1.0 - neighborhood_distance, 0.0, 1.0))
+
+        density = len(neighbors) / neighborhood_size
+        return float(similarity * density ** self.density_power)
+
+    def calculate_satisfaction(
+        self,
+        neighbors: list["agent"],
+        neighborhood_size: int,
+    ) -> float:
+        self.satisfaction = self.neighborhood_satisfaction(
+            neighbors,
+            neighborhood_size,
+        )
         return self.satisfaction
 
-    def move(self, model: "world", position: tuple[int, int]) -> bool:
-        """Move to a randomly selected vacant tile, if one is available."""
+    def move(
+        self,
+        model: "world",
+        position: tuple[int, int],
+    ) -> bool:
+        """
+        Move randomly among the best improving vacant locations.
+
+        The destination need not immediately meet the threshold, allowing an
+        agent to improve its neighborhood over multiple iterations.
+        """
         empty_positions = model.empty_positions()
         if not empty_positions:
             return False
 
-        destination = empty_positions[np.random.randint(len(empty_positions))]
+        current_satisfaction = (
+            self.satisfaction
+            if self.satisfaction is not None
+            else self.neighborhood_satisfaction(
+                model.neighboring_agents(position),
+                model.neighborhood_size(position),
+            )
+        )
+
+        valid_destinations: list[tuple[tuple[int, int], float]] = []
+
+        for destination in empty_positions:
+            destination_neighbors = [
+                neighbor
+                for neighbor in model.neighboring_agents(destination)
+                if neighbor is not self
+            ]
+
+            destination_satisfaction = (
+                self.neighborhood_satisfaction(
+                    destination_neighbors,
+                    model.neighborhood_size(destination),
+                )
+            )
+
+            if destination_satisfaction > current_satisfaction:
+                valid_destinations.append(
+                    (destination, destination_satisfaction)
+                )
+
+        if not valid_destinations:
+            return False
+
+        valid_destinations.sort(
+            key=lambda candidate: candidate[1],
+            reverse=True,
+        )
+        top_count = max(1, len(valid_destinations) // 4)
+        index = np.random.randint(top_count)
+        destination, destination_satisfaction = valid_destinations[index]
+
         row, column = position
         destination_row, destination_column = destination
+
         model.world[row, column] = tile(None)
         model.world[destination_row, destination_column] = tile(self)
+
+        self.satisfaction = destination_satisfaction
         return True
 
-    def step(self, model: "world", position: tuple[int, int]) -> bool:
-        """Move when mean neighbor similarity is below this agent's threshold."""
-        satisfaction = self.calculate_satisfaction(model.neighboring_agents(position))
-        return satisfaction < self.threshold and self.move(model, position)
-    
+    def step(
+        self,
+        model: "world",
+        position: tuple[int, int],
+    ) -> bool:
+        satisfaction = self.calculate_satisfaction(
+            model.neighboring_agents(position),
+            model.neighborhood_size(position),
+        )
+
+        if satisfaction >= self.threshold:
+            return False
+
+        return self.move(model, position)    
 
 #a map is composed of tiles which can have an occupying agent and a underlying bias (not implemented)
 class tile:
@@ -150,54 +433,84 @@ class tile:
 
 
 class world:
-    def __init__(self, len: int, occupancy: float, attributes: list[float],similarity_threshold: float,):
+    def __init__(
+        self,
+        size: int,
+        occupancy: float,
+        attributes: list[float],
+        similarity_threshold: float,
+        neighbor_power: float = 4.0,
+        density_power: float = 1.0,
+        attribute_weights: list[float] | None = None,
+    ):
         """Create a square world with agents randomly distributed across its tiles."""
-        if len <= 0:
-            raise ValueError("len must be positive")
+        if size <= 0:
+            raise ValueError("size must be positive")
         if not 0 <= occupancy <= 1:
             raise ValueError("occupancy must be between 0 and 1")
+        if not attributes:
+            raise ValueError("world must define at least one attribute")
         if any(not 0 <= attribute <= 1 for attribute in attributes):
-            raise ValueError("attribute strengths must be between 0 and 1")
+            raise ValueError("attribute weights must be between 0 and 1")
 
-        num_agents = int(len * len * occupancy)
+        effective_weights = (
+            attribute_weights if attribute_weights is not None else attributes
+        )
+        if len(effective_weights) != len(attributes):
+            raise ValueError("attribute weights must match the attribute count")
+        if any(weight < 0 for weight in effective_weights):
+            raise ValueError("attribute weights cannot be negative")
+        if sum(effective_weights) <= 0:
+            raise ValueError("attribute weights must have a positive sum")
+
+        num_agents = int(size * size * occupancy)
         
-        world = np.array([[tile(None) for _ in range(len)] for _ in range(len)])
-        attribute_strengths = np.asarray(attributes, dtype=float)
-
+        world = np.array([[tile(None) for _ in range(size)] for _ in range(size)])
         occupied_positions = np.random.choice(
-            len * len, size=num_agents, replace=False
+            size * size, size=num_agents, replace=False
         )
         for position in occupied_positions:
-            row, col = divmod(int(position), len)
+            row, col = divmod(int(position), size)
             world[row, col] = tile(
                 agent(
                     threshold=similarity_threshold,
-                    attributes=np.random.beta(
-                        1 + 4 * attribute_strengths,
-                        5 - 4 * attribute_strengths,
-                    ).tolist(),
+                    attributes=np.random.random(len(attributes)).tolist(),
+                    neighbor_power=neighbor_power,
+                    density_power=density_power,
+                    attribute_weights=effective_weights,
                 )
             )
 
         self.world = world
+        self.attribute_count = len(attributes)
         self.iteration = 0
         self.last_moves = 0
-        self.satisfaction_history: list[float] = []
+        self.mean_satisfaction_history: list[float] = []
+        self.satisfied_fraction_history: list[float] = []
         self.update_satisfaction()
 
-    def neighboring_agents(self, position: tuple[int, int]) -> list[agent]:
-        """Return occupied Moore-neighborhood tiles using toroidal map edges."""
+    def neighboring_positions(self, position: tuple[int, int]) -> set[tuple[int, int]]:
+        """Return the distinct Moore-neighborhood coordinates for a tile."""
         row, column = position
-        neighboring_positions = {
-            ((row + row_offset) % self.world.shape[0],
-             (column + column_offset) % self.world.shape[1])
+        return {
+            (
+                (row + row_offset) % self.world.shape[0],
+                (column + column_offset) % self.world.shape[1],
+            )
             for row_offset in (-1, 0, 1)
             for column_offset in (-1, 0, 1)
             if (row_offset, column_offset) != (0, 0)
         }
+
+    def neighborhood_size(self, position: tuple[int, int]) -> int:
+        """Return the number of potential neighboring tiles at a position."""
+        return len(self.neighboring_positions(position))
+
+    def neighboring_agents(self, position: tuple[int, int]) -> list[agent]:
+        """Return occupied Moore-neighborhood tiles using toroidal map edges."""
         return [
             self.tile_at((neighbor_row, neighbor_column)).agent
-            for neighbor_row, neighbor_column in neighboring_positions
+            for neighbor_row, neighbor_column in self.neighboring_positions(position)
             if self.tile_at((neighbor_row, neighbor_column)).has_agent()
         ]
 
@@ -219,25 +532,47 @@ class world:
             if not self.tile_at((row, column)).has_agent()
         ]
 
-    def update_satisfaction(self) -> float:
-        """Recalculate agent satisfaction and record the world's mean score."""
-        satisfactions = []
+    def update_satisfaction(self) -> tuple[float, float]:
+        """Record mean density-adjusted satisfaction and satisfied fraction."""
+        satisfactions: list[float] = []
+        satisfied_count = 0
         for position in self.occupied_positions():
             current_agent = self.tile_at(position).agent
-            satisfactions.append(
-                current_agent.calculate_satisfaction(self.neighboring_agents(position))
+            satisfaction = current_agent.calculate_satisfaction(
+                self.neighboring_agents(position),
+                self.neighborhood_size(position),
             )
+            satisfactions.append(satisfaction)
+            if satisfaction >= current_agent.threshold:
+                satisfied_count += 1
 
-        average_satisfaction = float(np.mean(satisfactions)) if satisfactions else 0.0
-        self.satisfaction_history.append(average_satisfaction)
-        return average_satisfaction
+        mean_satisfaction = float(np.mean(satisfactions)) if satisfactions else 0.0
+        satisfied_fraction = (
+            satisfied_count / len(satisfactions) if satisfactions else 0.0
+        )
+        self.mean_satisfaction_history.append(mean_satisfaction)
+        self.satisfied_fraction_history.append(satisfied_fraction)
+        return mean_satisfaction, satisfied_fraction
 
     def step(self) -> int:
         """Advance every agent once and return the number that relocated."""
+        positions = self.occupied_positions()
+        np.random.shuffle(positions)
+
+        processed_agents: set[int] = set()
         moves = 0
-        for position in self.occupied_positions():
+        for position in positions:
             current_tile = self.tile_at(position)
-            if current_tile.has_agent() and current_tile.agent.step(self, position):
+            if not current_tile.has_agent():
+                continue
+
+            current_agent = current_tile.agent
+            agent_id = id(current_agent)
+            if agent_id in processed_agents:
+                continue
+
+            processed_agents.add(agent_id)
+            if current_agent.step(self, position):
                 moves += 1
 
         self.iteration += 1
@@ -245,9 +580,19 @@ class world:
         self.update_satisfaction()
         return moves
         
-    def to_visualization_data(self) -> tuple[np.ndarray, np.ndarray]:
-        """Return color scores and hover text for the current world state."""
-        color_scores = np.full(self.world.shape, -1.0)
+    def to_visualization_data(
+        self,
+        attribute_colors: list[str],
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Return blended RGB tile colors and hover text for the world state."""
+        if len(attribute_colors) != self.attribute_count:
+            raise ValueError("attribute colors must match the attribute count")
+
+        color_image = np.full(
+            (*self.world.shape, 3),
+            (241, 245, 249),
+            dtype=np.uint8,
+        )
         hover_text = np.full(self.world.shape, "<b>Empty tile</b>", dtype=object)
 
         for row_index, row in enumerate(self.world):
@@ -256,24 +601,38 @@ class world:
                     continue
 
                 agent_attributes = current_tile.agent.attributes
-                color_score = float(np.mean(agent_attributes)) if agent_attributes else 0.5
-                color_scores[row_index, column_index] = color_score
+                blended_color = blend_attribute_colors(
+                    agent_attributes,
+                    attribute_colors,
+                )
+                color_image[row_index, column_index] = blended_color
+                color_hex = "#" + "".join(
+                    f"{channel:02x}" for channel in blended_color
+                )
 
                 attribute_lines = "<br>".join(
-                    f"Attribute {index + 1}: {value:.2f}"
+                    (
+                        f"<span style='color:{attribute_colors[index]}'>"
+                        f"■</span> Attribute {index + 1}: {value:.2f}"
+                    )
                     for index, value in enumerate(agent_attributes)
-                ) or "No attributes configured"
+                )
+                occupied_neighbors = len(
+                    self.neighboring_agents((row_index, column_index))
+                )
+                neighborhood_size = self.neighborhood_size((row_index, column_index))
                 satisfaction = current_tile.agent.satisfaction
                 satisfaction_text = (
                     f"{satisfaction:.2f}" if satisfaction is not None else "Not calculated"
                 )
                 hover_text[row_index, column_index] = (
                     f"<b>Agent</b><br>{attribute_lines}"
-                    f"<br>Color score (mean): {color_score:.2f}"
+                    f"<br>Blended color: {color_hex}"
+                    f"<br>Occupied neighbors: {occupied_neighbors}/{neighborhood_size}"
                     f"<br>Satisfaction: {satisfaction_text}"
                 )
 
-        return color_scores, hover_text
+        return color_image, hover_text
 
     def to_satisfaction_heatmap(self) -> np.ndarray:
         """Return satisfaction by tile, with empty tiles represented as NaN."""
@@ -289,9 +648,18 @@ world_configuration = (
     world_occupancy,
     tuple(st.session_state.attributes),
     similarity_threshold,
+    neighbor_power,
+    density_power,
 )
 if st.session_state.get("world_configuration") != world_configuration:
-    st.session_state.model = world(world_size, world_occupancy, st.session_state.attributes, similarity_threshold,)
+    st.session_state.model = world(
+        world_size,
+        world_occupancy,
+        st.session_state.attributes,
+        similarity_threshold,
+        neighbor_power,
+        density_power,
+    )
     st.session_state.world_configuration = world_configuration
     st.session_state.simulation_running = False
 
@@ -312,7 +680,14 @@ def pause_simulation():
 
 
 def reset_simulation():
-    st.session_state.model = world(world_size, world_occupancy, st.session_state.attributes, similarity_threshold,)
+    st.session_state.model = world(
+        world_size,
+        world_occupancy,
+        st.session_state.attributes,
+        similarity_threshold,
+        neighbor_power,
+        density_power,
+    )
     st.session_state.simulation_running = False
 
 
@@ -340,31 +715,19 @@ def render_simulation():
         f"Agents moved in last step: {st.session_state.model.last_moves} · {state}"
     )
 
-    color_scores, hover_text = st.session_state.model.to_visualization_data()
+    color_image, hover_text = st.session_state.model.to_visualization_data(
+        st.session_state.attribute_colors
+    )
     fig = go.Figure(
-        go.Heatmap(
-            z=color_scores,
+        go.Image(
+            z=color_image,
             customdata=hover_text,
             hovertemplate="%{customdata}<extra></extra>",
-            colorscale=[
-                [0.0, "#f1f5f9"],
-                [0.499, "#f1f5f9"],
-                [0.5, "#f59e0b"],
-                [1.0, "#2563eb"],
-            ],
-            zmin=-1,
-            zmax=1,
-            colorbar=dict(
-                title="Mean attribute score",
-                tickmode="array",
-                tickvals=[-1, 0, 0.5, 1],
-                ticktext=["Empty", "0.0", "0.5", "1.0"],
-            ),
         )
     )
     fig.update_layout(
-        title="Agent attribute map",
-        yaxis=dict(scaleanchor="x", scaleratio=1),
+        title="Agent attribute color blend map",
+        yaxis=dict(scaleanchor="x", scaleratio=1, autorange="reversed"),
     )
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
@@ -388,21 +751,30 @@ def render_simulation():
     satisfaction_fig.update_yaxes(visible=False)
     st.plotly_chart(satisfaction_fig, width="stretch")
 
-    satisfaction_history = st.session_state.model.satisfaction_history
+    mean_satisfaction_history = st.session_state.model.mean_satisfaction_history
+    satisfied_fraction_history = st.session_state.model.satisfied_fraction_history
     history_fig = go.Figure(
         go.Scatter(
-            x=list(range(len(satisfaction_history))),
-            y=satisfaction_history,
+            x=list(range(len(mean_satisfaction_history))),
+            y=mean_satisfaction_history,
             mode="lines+markers",
             line=dict(color="#2563eb"),
-            name="Mean satisfaction",
+            name="Mean density-adjusted satisfaction",
+        )
+    )
+    history_fig.add_trace(
+        go.Scatter(
+            x=list(range(len(satisfied_fraction_history))),
+            y=satisfied_fraction_history,
+            mode="lines+markers",
+            line=dict(color="#16a34a"),
+            name="Satisfied agents",
         )
     )
     history_fig.update_layout(
-        title="Average satisfaction over time",
+        title="Satisfaction and satisfied agents over time",
         xaxis_title="Iteration",
-        yaxis=dict(title="Average satisfaction", range=[0, 1]),
-        showlegend=False,
+        yaxis=dict(title="Score / fraction", range=[0, 1]),
     )
     st.plotly_chart(history_fig, width="stretch")
 
