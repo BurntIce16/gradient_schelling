@@ -150,7 +150,7 @@ class tile:
 
 
 class world:
-    def __init__(self, len: int, occupancy: float, attributes: list[float]):
+    def __init__(self, len: int, occupancy: float, attributes: list[float],similarity_threshold: float,):
         """Create a square world with agents randomly distributed across its tiles."""
         if len <= 0:
             raise ValueError("len must be positive")
@@ -171,7 +171,7 @@ class world:
             row, col = divmod(int(position), len)
             world[row, col] = tile(
                 agent(
-                    threshold=float(np.random.random()),
+                    threshold=similarity_threshold,
                     attributes=np.random.beta(
                         1 + 4 * attribute_strengths,
                         5 - 4 * attribute_strengths,
@@ -288,9 +288,10 @@ world_configuration = (
     world_size,
     world_occupancy,
     tuple(st.session_state.attributes),
+    similarity_threshold,
 )
 if st.session_state.get("world_configuration") != world_configuration:
-    st.session_state.model = world(world_size, world_occupancy, st.session_state.attributes)
+    st.session_state.model = world(world_size, world_occupancy, st.session_state.attributes, similarity_threshold,)
     st.session_state.world_configuration = world_configuration
     st.session_state.simulation_running = False
 
@@ -311,7 +312,7 @@ def pause_simulation():
 
 
 def reset_simulation():
-    st.session_state.model = world(world_size, world_occupancy, st.session_state.attributes)
+    st.session_state.model = world(world_size, world_occupancy, st.session_state.attributes, similarity_threshold,)
     st.session_state.simulation_running = False
 
 
