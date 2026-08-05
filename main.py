@@ -2,6 +2,8 @@ import streamlit as st
 import plotly.graph_objects as go
 import numpy as np
 from typing import cast
+import csv
+import io
 
 st.title("MSG 🥡")
 st.markdown("**M**ultidimensional extended **S**chelling model for **G**radient formation")
@@ -518,6 +520,7 @@ class world:
         self.attribute_count = len(attributes)
         self.iteration = 0
         self.last_moves = 0
+        self.moves_history: list[int] = [0]
         self.mean_satisfaction_history: list[float] = []
         self.satisfied_fraction_history: list[float] = []
         self.update_satisfaction()
@@ -610,6 +613,7 @@ class world:
 
         self.iteration += 1
         self.last_moves = moves
+        self.moves_history.append(moves)
         self.update_satisfaction()
         return moves
         
@@ -675,6 +679,59 @@ class world:
             satisfaction_scores[position] = current_agent.satisfaction
         return satisfaction_scores
 
+def create_results_csv(
+    model: world,
+    grid_size: int,
+    occupancy: float,
+    threshold: float,
+    neighbor_power: float,
+    density_power: float,
+    noise_std: float,
+    attribute_weights: list[float],
+) -> str:
+    """Create a CSV containing the settings and results for one experiment."""
+
+    output = io.StringIO()
+    writer = csv.writer(output)
+
+    writer.writerow([
+        "iteration",
+        "moves",
+        "mean_satisfaction",
+        "satisfied_fraction",
+        "grid_size",
+        "occupancy",
+        "satisfaction_threshold",
+        "neighbor_power",
+        "density_power",
+        "noise_std",
+        "attribute_weights",
+    ])
+
+    weights_text = ";".join(
+        f"{weight:.3f}"
+        for weight in attribute_weights
+    )
+
+    for iteration in range(
+        len(model.mean_satisfaction_history)
+    ):
+        writer.writerow([
+            iteration,
+            model.moves_history[iteration],
+            model.mean_satisfaction_history[iteration],
+            model.satisfied_fraction_history[iteration],
+            grid_size,
+            occupancy,
+            threshold,
+            neighbor_power,
+            density_power,
+            noise_std,
+            weights_text,
+        ])
+
+    return output.getvalue()
+
 
 world_configuration = (
     world_size,
@@ -737,7 +794,7 @@ with pause_column:
 with reset_column:
     st.button("Reset simulation", on_click=reset_simulation)
 
-run_every = 0.25 if st.session_state.simulation_running else None
+run_every = 1.0 if st.session_state.simulation_running else None
 
 
 @st.fragment(run_every=run_every)
@@ -813,6 +870,25 @@ def render_simulation():
         yaxis=dict(title="Score / fraction", range=[0, 1]),
     )
     st.plotly_chart(history_fig, width="stretch")
+
+    csv_data = create_results_csv(
+        model=st.session_state.model,
+        grid_size=world_size,
+        occupancy=world_occupancy,
+        threshold=similarity_threshold,
+        neighbor_power=neighbor_power,
+        density_power=density_power,
+        noise_std=noise_std,
+        attribute_weights=st.session_state.attributes,
+    )
+
+    st.download_button(
+        label="Download experiment CSV",
+        data=csv_data,
+        file_name=f"schelling_noise_{noise_std:.2f}.csv",
+        mime="text/csv",
+        key="download_experiment_csv",
+    )
 
 
 render_simulation()
