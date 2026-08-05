@@ -89,6 +89,19 @@ density_power = st.slider(
     key="density_power",
 )
 
+noise_std = st.slider(
+    "Perception noise",
+    min_value=0.0,
+    max_value=0.5,
+    value=0.0,
+    step=0.01,
+    help=(
+        "Standard deviation of Gaussian error added to each "
+        "perceived neighbor distance. 0 means perfect perception."
+    ),
+    key="noise_std",
+)
+
 # Minimum satisfaction after similarity and neighborhood density are combined.
 similarity_threshold = st.slider(
     "Satisfaction threshold",
@@ -201,6 +214,7 @@ class agent:
         attributes: list[float],
         neighbor_power: float = 4.0,
         density_power: float = 1.0,
+        noise_std: float = 0.0,
         attribute_weights: list[float] | None = None,
     ):
         """
@@ -233,6 +247,9 @@ class agent:
         if density_power < 0.0:
             raise ValueError("density_power must be >= 0")
 
+        if noise_std < 0.0:
+            raise ValueError("noise_std must be nonnegative")
+
         if not attributes:
             raise ValueError("agent must have at least one attribute")
 
@@ -244,6 +261,7 @@ class agent:
         self.neighbor_power = neighbor_power
         self.density_power = density_power
         self.satisfaction: float | None = None
+        self.noise_std = noise_std
 
         if attribute_weights is None:
             self.attribute_weights = np.full(
@@ -311,11 +329,24 @@ class agent:
                 count=len(neighbors),
             )
 
+            # Agents observe neighbor distances imperfectly.
+            perceived_distances = distances + np.random.normal(
+                loc=0.0,
+                scale=self.noise_std,
+                size=distances.shape,
+            )
+
+            perceived_distances = np.clip(
+                perceived_distances,
+                0.0,
+                1.0,
+            )
+
             if np.isinf(self.neighbor_power):
-                neighborhood_distance = float(np.max(distances))
+                neighborhood_distance = float(np.max(perceived_distances))
             else:
                 neighborhood_distance = float(
-                    np.mean(distances ** self.neighbor_power)
+                    np.mean(perceived_distances ** self.neighbor_power)
                     ** (1.0 / self.neighbor_power)
                 )
 
@@ -441,6 +472,7 @@ class world:
         similarity_threshold: float,
         neighbor_power: float = 4.0,
         density_power: float = 1.0,
+        noise_std: float = 0.0,
         attribute_weights: list[float] | None = None,
     ):
         """Create a square world with agents randomly distributed across its tiles."""
@@ -477,6 +509,7 @@ class world:
                     attributes=np.random.random(len(attributes)).tolist(),
                     neighbor_power=neighbor_power,
                     density_power=density_power,
+                    noise_std=noise_std,
                     attribute_weights=effective_weights,
                 )
             )
@@ -650,6 +683,7 @@ world_configuration = (
     similarity_threshold,
     neighbor_power,
     density_power,
+    noise_std,
 )
 if st.session_state.get("world_configuration") != world_configuration:
     st.session_state.model = world(
@@ -659,6 +693,7 @@ if st.session_state.get("world_configuration") != world_configuration:
         similarity_threshold,
         neighbor_power,
         density_power,
+        noise_std,
     )
     st.session_state.world_configuration = world_configuration
     st.session_state.simulation_running = False
@@ -687,6 +722,7 @@ def reset_simulation():
         similarity_threshold,
         neighbor_power,
         density_power,
+        noise_std,
     )
     st.session_state.simulation_running = False
 
